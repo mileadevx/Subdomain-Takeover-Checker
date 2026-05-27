@@ -2,7 +2,7 @@ from flask import Flask, request, jsonify, render_template
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from main import check_subdomain, normalize
+from main import check_subdomain, normalize, has_a_record, resolve_cname_chain
 from flask import Response
 from datetime import datetime
 from services_data import SERVICES
@@ -37,6 +37,41 @@ def check():
         return jsonify(result)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.route("/filter-live-subdomains", methods=["POST"])
+@limiter.limit("10 per minute")
+def filter_live_subdomains():
+    data = request.get_json()
+    if not data or "subdomains" not in data:
+        return jsonify({"error": "Missing required field: subdomains"}), 400
+
+    subdomains = data["subdomains"]
+    if not isinstance(subdomains, list) or len(subdomains) == 0:
+        return jsonify({"error": "subdomains must be a non-empty list"}), 400
+
+    if len(subdomains) > 200:
+        return jsonify({"error": "Maximum 200 subdomains per request"}), 400
+
+    valid_subdomains = []
+    for raw_subdomain in subdomains:
+        subdomain = normalize(str(raw_subdomain).strip())
+        if not subdomain:
+            continue
+
+        try:
+            cname_chain, _ = resolve_cname_chain(subdomain)
+            if cname_chain or has_a_record(subdomain):
+                valid_subdomains.append(subdomain)
+        except Exception:
+            # Ignore transient resolver failures for this pre-filter step.
+            continue
+
+    return jsonify({
+        "total_subdomains": len(subdomains),
+        "valid_subdomains": valid_subdomains,
+        "filtered_out": len(subdomains) - len(valid_subdomains),
+    })
 
 @app.route("/sitemap.xml")
 def sitemap():

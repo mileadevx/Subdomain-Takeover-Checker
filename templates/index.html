@@ -735,6 +735,7 @@
   // ── Constants ──────────────────────────────────────────────────────────
   const BULK_LIMIT    = 10;
   const REQUEST_DELAY = 300;
+  const ENUM_FILTER_INPUT_LIMIT = 200;
 
   // ── DOM refs ───────────────────────────────────────────────────────────
   const singleInput = document.getElementById("subdomainInput");
@@ -777,6 +778,29 @@
 
   function parseBulkInput() {
     return bulkInput.value.split("\n").map(l => l.trim()).filter(l => l.length > 0);
+  }
+
+  function normalizeDomainInput(raw) {
+    return String(raw || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, "")
+      .split("/")[0]
+      .split(":")[0]
+      .replace(/\.+$/, "");
+  }
+
+  function isValidHostname(hostname) {
+    if (!hostname || hostname.length > 253) return false;
+    if (!/^[a-z0-9.-]+$/.test(hostname)) return false;
+    if (hostname.includes("..")) return false;
+
+    const labels = hostname.split(".");
+    for (const label of labels) {
+      if (!label || label.length > 63) return false;
+      if (label.startsWith("-") || label.endsWith("-")) return false;
+    }
+    return true;
   }
 
   singleInput.addEventListener("keydown", e => { if (e.key === "Enter") runSingle(); });
@@ -884,7 +908,8 @@
 
   // ── Enumerate check ───────────────────────────────────────────────────
   async function runEnum() {
-    const domain = document.getElementById("enumInput").value.trim();
+    const rawDomain = document.getElementById("enumInput").value.trim();
+    const domain = normalizeDomainInput(rawDomain);
     if (!domain) { document.getElementById("enumInput").focus(); return; }
 
     const enumBtn = document.getElementById("enumBtn");
@@ -902,8 +927,9 @@
       for (const entry of entries) {
         const names = (entry.name_value || "").split("\n");
         for (const name of names) {
-          const sub = name.trim().replace(/^\*\./, "");
-          if (sub && sub.endsWith(domain) && sub !== domain) {
+          const sub = normalizeDomainInput(name.trim().replace(/^\*\./, ""));
+          const isStrictChild = sub.endsWith(`.${domain}`) && sub !== domain;
+          if (isStrictChild && isValidHostname(sub)) {
             subdomains.add(sub.toLowerCase());
           }
         }
@@ -916,8 +942,33 @@
         return;
       }
 
-      // Take first BULK_LIMIT subdomains and run bulk check
-      const limited = list.slice(0, BULK_LIMIT);
+      // Pre-filter obvious dead entries using backend DNS checks.
+      const filterInput = list.slice(0, ENUM_FILTER_INPUT_LIMIT);
+      let liveSubdomains = filterInput;
+
+      try {
+        const filterResp = await fetch("/filter-live-subdomains", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ subdomains: filterInput }),
+        });
+        if (filterResp.ok) {
+          const filterData = await filterResp.json();
+          if (Array.isArray(filterData.valid_subdomains)) {
+            liveSubdomains = filterData.valid_subdomains;
+          }
+        }
+      } catch (e) {
+        // Fall back to raw enumerated list if pre-filter endpoint is unavailable.
+      }
+
+      if (liveSubdomains.length === 0) {
+        resultEl.innerHTML = `<div class="error-msg">Found subdomains in certificate logs, but none currently resolve in DNS for ${escHtml(domain)}.</div>`;
+        return;
+      }
+
+      // Take first BULK_LIMIT live subdomains and run bulk check.
+      const limited = liveSubdomains.slice(0, BULK_LIMIT);
       bulkInput.value = limited.join("\n");
       bulkInput.dispatchEvent(new Event("input"));
 
@@ -925,8 +976,8 @@
       resultEl.classList.remove("visible");
       resultEl.innerHTML = "";
 
-      if (list.length > BULK_LIMIT) {
-        resultEl.innerHTML = `<div class="error-msg" style="color:var(--warn); border-color:rgba(255,200,0,0.25); background:rgba(255,200,0,0.05); margin-bottom:0.75rem">⚠ Found ${list.length} subdomains — checking first ${BULK_LIMIT}</div>`;
+      if (list.length > BULK_LIMIT || liveSubdomains.length !== list.length) {
+        resultEl.innerHTML = `<div class="error-msg" style="color:var(--warn); border-color:rgba(255,200,0,0.25); background:rgba(255,200,0,0.05); margin-bottom:0.75rem">⚠ Found ${list.length} in certificate logs, ${liveSubdomains.length} currently resolve in DNS — checking first ${BULK_LIMIT}</div>`;
         resultEl.classList.add("visible");
       }
 
