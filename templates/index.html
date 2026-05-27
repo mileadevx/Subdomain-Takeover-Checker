@@ -458,6 +458,29 @@
     color: var(--danger);
   }
 
+  .enum-loading {
+    padding: 0.95rem 1.1rem;
+    background: rgba(0,200,255,0.05);
+    border: 1px solid rgba(0,200,255,0.25);
+    border-radius: 10px;
+    font-family: var(--mono);
+    color: var(--accent2);
+  }
+
+  .enum-loading-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.82rem;
+    line-height: 1.5;
+  }
+
+  .enum-loading-meta {
+    margin-top: 0.45rem;
+    font-size: 0.72rem;
+    color: var(--text-dim);
+  }
+
   /* ── Explainer section ── */
   .explainer {
     margin-top: 1.5rem;
@@ -746,6 +769,7 @@
   const loaderText  = document.getElementById("loaderText");
   const resultEl    = document.getElementById("result");
   const bulkCount   = document.getElementById("bulkCount");
+  let enumLoadingInterval = null;
 
   // ── Explainer toggle ───────────────────────────────────────────────────
   function toggleExplainer() {
@@ -831,6 +855,47 @@
     if (msgInterval) { clearInterval(msgInterval); msgInterval = null; }
   }
 
+  function startEnumLoading(domain) {
+    stopEnumLoading();
+    const startedAt = Date.now();
+    const phases = [
+      "Querying certificate transparency logs",
+      "Parsing certificate entries",
+      "Preparing subdomain list",
+    ];
+    let tick = 0;
+
+    resultEl.innerHTML = `
+      <div class="enum-loading">
+        <div class="enum-loading-row">
+          <span class="spinner"></span>
+          <span id="enumLoadingText">Querying certificate transparency logs for ${escHtml(domain)}...</span>
+        </div>
+        <div class="enum-loading-meta" id="enumLoadingMeta">This can take a few seconds.</div>
+      </div>`;
+    resultEl.classList.add("visible");
+
+    enumLoadingInterval = setInterval(() => {
+      tick += 1;
+      const phase = phases[Math.min(Math.floor(tick / 3), phases.length - 1)];
+      const dots = ".".repeat((tick % 3) + 1);
+      const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+      const textEl = document.getElementById("enumLoadingText");
+      const metaEl = document.getElementById("enumLoadingMeta");
+
+      if (!textEl || !metaEl) return;
+      textEl.textContent = `${phase} for ${domain}${dots}`;
+      metaEl.textContent = `Elapsed: ${elapsed}s`;
+    }, 1000);
+  }
+
+  function stopEnumLoading() {
+    if (enumLoadingInterval) {
+      clearInterval(enumLoadingInterval);
+      enumLoadingInterval = null;
+    }
+  }
+
   // ── Single check ───────────────────────────────────────────────────────
   async function runSingle() {
     const subdomain = singleInput.value.trim();
@@ -914,8 +979,7 @@
 
     const enumBtn = document.getElementById("enumBtn");
     enumBtn.disabled = true;
-    resultEl.innerHTML = `<div class="error-msg" style="color:var(--accent2); border-color:rgba(0,200,255,0.25); background:rgba(0,200,255,0.05)">⏳ Querying certificate transparency logs for ${escHtml(domain)}...</div>`;
-    resultEl.classList.add("visible");
+    startEnumLoading(domain);
 
     try {
       const resp = await fetch(`https://crt.sh/?q=%.${encodeURIComponent(domain)}&output=json`);
@@ -990,6 +1054,9 @@
         : err.message;
       resultEl.innerHTML = `<div class="error-msg">✗ ${escHtml(msg)}</div>`;
       resultEl.classList.add("visible");
+    } finally {
+      stopEnumLoading();
+      enumBtn.disabled = false;
     }
   }
 
